@@ -342,6 +342,11 @@ h2.sec{font-family:'Archivo Black',system-ui,sans-serif;font-size:15px;margin:4p
 .rank .name{flex:1;min-width:0;font-weight:600;font-size:14.5px}
 .rank .rsub{font-weight:500;color:var(--muted);font-size:12px;margin-top:2px}
 .rank .val{font-family:'Archivo Black',system-ui,sans-serif;font-variant-numeric:tabular-nums;font-size:15px;white-space:nowrap}
+/* 1.74: Schloss = dieser Platz kann sich rechnerisch nicht mehr ändern. */
+.fest{display:inline-block;width:11px;height:11px;margin-left:4px;vertical-align:-1px;color:var(--accent)}
+.fest svg{width:100%;height:100%;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.rank .pos{width:auto;min-width:22px}
+.festlegende{display:flex;align-items:flex-start;gap:6px}
 .bar{height:4px;border-radius:99px;background:var(--line);margin-top:6px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
 .note{font-size:12.5px;color:var(--muted);line-height:1.6}
@@ -1683,7 +1688,7 @@ const API = 'https://script.google.com/macros/s/AKfycby359xVegJ5gEFeb282uN7pTCfL
    Kassenwart den Kassenbericht, die Kassenprüfer ihre Fassung und tragen dort
    den Prüfvermerk für dieses Jahr ein. Grundlage ist der Stand, den der
    Abschluss festhält (Backend 1.65, „jahrDruck“). */
-const APP_VERSION = '1.73.1';
+const APP_VERSION = '1.74.0';
 
 /* Das laufende Kegeljahr – ab 1.29 die EINZIGE Stelle, an der es steht.
    Die Überschrift im Reiter "Amt" und der Text auf der Abschluss-Karte werden
@@ -4930,7 +4935,70 @@ $('terminLoeschen').addEventListener('click', async () => {
 /* ---------------------------------------------------------- Auswertung */
 let aktuelleAmtSicht = 'dash';
 const gesamtPumpen = r => r.pumpenS + r.pumpenZ;
-const gesamtSonder = r => r.kranz + r.koenig + r.acht + r.alle9;
+/* 1.74 (Wunsch Johannes 05.12.2026): "alle 9" zählt NICHT mehr zu den
+   Sonderwürfen. Es hat eine eigene Sicht und einen eigenen König (§28); in der
+   Summe hätte es die seltenen Würfe Kranz, König aus den Vollen und 8 ums
+   Vordereck allein überdeckt. Urkunden und Historie zählen es schon so. */
+const gesamtSonder = r => r.kranz + r.koenig + r.acht;
+
+/* FESTE PLÄTZE (1.74, Wunsch Johannes 05.12.2026).
+   Ein Platz bekommt ein Schloss, wenn er sich bis zum Ende des Kegeljahres
+   RECHNERISCH nicht mehr ändern kann – nicht "praktisch nicht mehr".
+   Möglich ist das nur, wo es je Termin eine Obergrenze gibt:
+   - Anwesenheit (§39): je noch offenem Termin höchstens +1.
+   - 5 in die Vollen (§26): je noch offenem Kegelabend höchstens 45 Holz
+     (5 Würfe × 9), dazu weitere 45 für den, der am letzten Kegelabend nicht
+     geworfen hat – nur der letzte Termin darf nachgeholt werden.
+   Pumpen, alle 9, Sonderwürfe und Strafen haben keine Obergrenze und
+   bekommen deshalb bis zum Schluss kein Schloss.
+   Ein Gleichstand gilt als offen, solange einer der beiden noch etwas dazu
+   bekommen kann – bei Gleichstand entscheidet der Schriftführer.
+   Die offenen Termine zählt das Backend (D.auswertungRest, ab 1.69): alle
+   Termine des Kegeljahres bis zur nächsten GV, die noch nicht übertragen
+   sind. Fehlt die Angabe, gibt es kein Schloss – lieber keins als ein
+   falsches. */
+const SCHLOSS = '<span class="fest" title="Platz steht fest" aria-label="Platz steht fest">'
+  + '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></span>';
+const HOLZ_JE_ABEND = 45;
+function festePlaetze(liste, wert, plus){
+  const fest = {};
+  liste.forEach(a => {
+    const wa = wert(a), pa = plus(a);
+    fest[a.n] = liste.every(b => {
+      if (b === a) return true;
+      const wb = wert(b), pb = plus(b);
+      if (wa - wb > 0.005)  return wb + pb < wa - 0.005;
+      if (wb - wa > 0.005)  return wa + pa < wb - 0.005;
+      return pa === 0 && pb === 0;
+    });
+  });
+  return fest;
+}
+function festAnwesenheit(liste){
+  const r = D && D.auswertungRest;
+  if (!r || typeof r.termine !== 'number') return null;
+  return festePlaetze(liste, x => x.da || 0, () => r.termine);
+}
+function festVollen(liste){
+  const r = D && D.auswertungRest;
+  if (!r || typeof r.kegelabende !== 'number') return null;
+  const nach = {};
+  (r.nachholbar || []).forEach(n => nach[n] = 1);
+  return festePlaetze(liste, x => x.vollen || 0,
+    x => HOLZ_JE_ABEND * (r.kegelabende + (nach[x.n] ? 1 : 0)));
+}
+function festLegende(fest, was){
+  if (!fest) return '';
+  const r = D.auswertungRest;
+  const anzahl = Object.keys(fest).filter(n => fest[n]).length;
+  const offen = was === 'vollen'
+    ? plural(r.kegelabende, 'Kegelabend', 'Kegelabende') + ' offen'
+      + ((r.nachholbar || []).length ? ', dazu der Nachholwurf vom letzten Kegelabend' : '')
+    : plural(r.termine, 'Termin', 'Termine') + ' offen';
+  return '<p class="note festlegende" style="margin-top:8px">' + SCHLOSS
+    + '<span>Platz steht fest – rechnerisch bis zum Ende des Kegeljahres nicht mehr zu ändern. '
+    + 'Noch ' + esc(offen) + (anzahl ? '' : ', noch kein Platz fest') + '.</span></p>';
+}
 
 /* §26: Der Kegelkönig wird nicht über die Summe ermittelt, sondern über den
    individuellen Durchschnitt bei "5 in die Vollen" – nicht nachgeholte Würfe
@@ -5010,7 +5078,7 @@ function bwNamen(gruppe){
    Jetzt werden alle genannt, die denselben Wert haben; ab vier nur noch ihre
    Anzahl. Sind ALLE gleichauf, gibt es keinen Besten und keinen Schlechtesten -
    dann steht dort eine einzige Zeile statt zweier, die dasselbe behaupten. */
-function bwBlock(titel, key, mehrIstBesser, fmt, fuss, schnitt){
+function bwBlock(titel, key, mehrIstBesser, fmt, fuss, schnitt, fest){
   const A = D.auswertung || [];
   if (!A.length) return '';
   /* 1.63: Der Vereinsschnitt als dritte Zeile, grau wie "Alle gleich". */
@@ -5023,6 +5091,8 @@ function bwBlock(titel, key, mehrIstBesser, fmt, fuss, schnitt){
 
   const gBest     = bwGleichauf(s, key, key(best));
   const gSchlecht = bwGleichauf(s, key, key(schlecht));
+  /* 1.74: Schloss, wenn ALLE Genannten ihren Platz sicher haben. */
+  const schloss = g => fest && g.length && g.every(r => fest[r.n]) ? SCHLOSS : '';
 
   const kopf = `<div class="bw"><h4>${esc(titel)}</h4><div class="pair">`;
   const fuss1 = `</div>${fuss ? `<small>${esc(fuss)}</small>` : ''}</div>`;
@@ -5039,9 +5109,9 @@ function bwBlock(titel, key, mehrIstBesser, fmt, fuss, schnitt){
 
   return kopf
     + `<div class="pr"><span class="tag best">${gBest.length > 1 ? 'Beste' : 'Bester'}</span>`
-    + `<span class="nm">${bwNamen(gBest)}</span><span class="vl">${fmt(best)}</span></div>`
+    + `<span class="nm">${bwNamen(gBest)}${schloss(gBest)}</span><span class="vl">${fmt(best)}</span></div>`
     + `<div class="pr"><span class="tag worst">${gSchlecht.length > 1 ? 'Schlechteste' : 'Schlechtester'}</span>`
-    + `<span class="nm">${bwNamen(gSchlecht)}</span><span class="vl">${fmt(schlecht)}</span></div>`
+    + `<span class="nm">${bwNamen(gSchlecht)}${schloss(gSchlecht)}</span><span class="vl">${fmt(schlecht)}</span></div>`
     + schnittZeile + fuss1;
 }
 
@@ -5067,10 +5137,10 @@ function anwesenheitKachel(A){
 
 /* Balken-Rangliste wie bei "5 in die Vollen"; sub() liefert optional eine
    erklaerende Zeile unter dem Namen. */
-function rangliste(list, key, fmt, sub){
+function rangliste(list, key, fmt, sub, fest){
   const max = Math.max.apply(null, list.map(key)) || 1;
   return `<div class="list">${list.map((r,i) => `<div class="rank ${i===0?'first':''}">
-    <div class="pos">${i+1}</div>
+    <div class="pos">${i+1}${fest && fest[r.n] ? SCHLOSS : ''}</div>
     <div class="name">${esc(r.n)}${sub && sub(r) ? `<div class="rsub">${esc(sub(r))}</div>` : ''}
       <div class="bar"><i style="width:${Math.round(Math.max(0,key(r))/max*100)}%"></i></div></div>
     <div class="val">${fmt(r)}</div></div>`).join('')}</div>`;
@@ -5116,12 +5186,13 @@ const SICHTEN = {
         r=>vollenSchnitt(r).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1})+' Holz',
         'Nach §26 zählt der Durchschnitt, nicht die Summe. Kegelkönig wird nur, wer bei mindestens '
         + (huerdeText() || '60 %') + ' der Kegelabende anwesend war.',
-        zahl1(schnittVon(A, vollenSchnitt)) + ' Holz')}
+        zahl1(schnittVon(A, vollenSchnitt)) + ' Holz', festVollen(A))}
       ${bwBlock('Pumpen', gesamtPumpen, false, r=>gesamtPumpen(r).toLocaleString('de-DE'),
         'Weniger ist besser. Pumpenkönig wird trotzdem, wer die meisten hat – das ist der Schlechteste hier.',
         zahl1(schnittVon(A, gesamtPumpen)))}
       ${bwBlock('Anwesenheit', r=>r.da, true, r=>r.da+' / '+r.termine, '',
-        zahl1(schnittVon(A, r=>r.da)) + (A.every(r=>r.termine===A[0].termine) ? ' / ' + A[0].termine : ''))}
+        zahl1(schnittVon(A, r=>r.da)) + (A.every(r=>r.termine===A[0].termine) ? ' / ' + A[0].termine : ''),
+        festAnwesenheit(A))}
       <!-- "Strafen (Betrag)", "Strafen (Anzahl)" und "Spenden" standen bis 1.37
            hier. Sie sind Geld und gehören damit zum Kassenwart – Entscheidung
            Johannes vom 07.09.2026, ausdrücklich einschließlich dieser Zeilen. -->
@@ -5149,10 +5220,12 @@ const SICHTEN = {
         ${hT ? 'Kegelkönig kann nur werden, wer bei mindestens ' + esc(hT) + ' der Kegelabende anwesend war.' : ''}</p>
       ${koenig ? `<p class="note" style="margin-top:8px">Aktuell vorn und königsfähig:
         <strong style="color:var(--accent)">${esc(koenig.n)}</strong> mit ${holz(koenig)}.</p>` : ''}`
+      + festLegende(festVollen(l), 'vollen')
       + rangliste(l, vollenSchnitt, holz,
           r => (r.vollen || 0) + ' Holz aus ' + plural(r.vollenTermine || 0, 'Wurf', 'Würfen')
              + ' · ' + kegelQuoteText(r)
-             + (koenigsfaehig(r) ? '' : ' · unter ' + huerdeText() + ', nicht königsfähig'));
+             + (koenigsfaehig(r) ? '' : ' · unter ' + huerdeText() + ', nicht königsfähig'),
+          festVollen(l));
   },
   alle9(){
     const l = (D.auswertung||[]).slice().sort((a,b)=>b.alle9-a.alle9);
@@ -5186,12 +5259,14 @@ const SICHTEN = {
        ausdrücklich: Die Rangliste zählt nach §39 alles mit, die Königs-Hürde
        nach §26 seit 1.38 nur die Kegelabende. */
     if (!l.length) return `<p class="note" style="margin-top:16px">Noch keine Daten.</p>`;
+    const fest = festAnwesenheit(l);
     return vereinsschnittKasten(anwesenheitSchnitt(l), 'Kegelabende und Veranstaltungen zusammen')
       + `<p class="note" style="margin-top:12px">Kegelabende und Veranstaltungen zusammen –
       so zählt §39. Für die Königs-Hürde nach §26 zählen dagegen nur die Kegelabende –
       die stehen als zweite Zahl darunter.</p>
+      ${festLegende(fest, 'anw')}
       <div class="list">${l.map((r,i)=>`<div class="rank ${i===0?'first':''}">
-        <div class="pos">${i+1}</div>
+        <div class="pos">${i+1}${fest && fest[r.n] ? SCHLOSS : ''}</div>
         <div class="name">${esc(r.n)}${r.kegelTermine !== undefined
           ? `<div class="rsub">Kegelabende: ${r.daKegeln}/${r.kegelTermine}${
               r.koenigsfaehig === false ? ' · unter der Hürde' : ''}</div>` : ''}
@@ -5202,10 +5277,11 @@ const SICHTEN = {
     const l = (D.auswertung||[]).slice().sort((a,b)=>gesamtSonder(b)-gesamtSonder(a));
     if (!l.length) return `<p class="note" style="margin-top:16px">Noch keine Daten.</p>`;
     return vereinsschnittKasten('Ø ' + zahl1(schnittVon(l, gesamtSonder)) + ' Sonderwürfe je Kegelbruder',
-        'Kranz, König aus den Vollen, 8 ums Vordereck und alle 9')
-      + `<p class="note" style="margin-top:12px">Kranz, König aus den Vollen, 8 ums Vordereck und alle 9.</p>
+        'Kranz, König aus den Vollen und 8 ums Vordereck')
+      + `<p class="note" style="margin-top:12px">Kranz, König aus den Vollen und 8 ums Vordereck.
+      „alle 9“ steht in seiner eigenen Auswertung.</p>
       <div class="list">${l.map((r,i)=>`<div class="row"><div><div class="n">${i+1}. ${esc(r.n)}</div>
-        <div class="m">${r.kranz}× Kranz · ${r.koenig}× König · ${r.acht}× 8 ums Vordereck · ${r.alle9}× alle 9</div></div>
+        <div class="m">${r.kranz}× Kranz · ${r.koenig}× König · ${r.acht}× 8 ums Vordereck</div></div>
         <div class="v">${gesamtSonder(r)}×</div></div>`).join('')}</div>`;
   },
   /* STRAFEN (1.51, Auftrag 46).
@@ -11036,8 +11112,8 @@ function druckModellAuswertung(q){
         (r.termine ? Math.round(r.da / r.termine * 100) : 0) + ' %'], { hl: !!(letzter && r.n === letzter.n && i > 0) })) },
     { t:'hinweis', text:'Hinterlegt: schlechteste Anwesenheit nach §39.' },
     { t:'h2', text:'Sonderwürfe' },
-    { t:'tabelle', kopf:['Kegelbruder', 'Kranz', 'König', '8 ums V.', 'alle 9', 'gesamt'], ab:1, leer:'Noch keine Sonderwürfe.',
-      zeilen: sonder.map(r => dZ([r.n, String(r.kranz), String(r.koenig), String(r.acht), String(r.alle9), String(gesamtSonder(r))])) }
+    { t:'tabelle', kopf:['Kegelbruder', 'Kranz', 'König', '8 ums V.', 'gesamt'], ab:1, leer:'Noch keine Sonderwürfe.',
+      zeilen: sonder.map(r => dZ([r.n, String(r.kranz), String(r.koenig), String(r.acht), String(gesamtSonder(r))])) }
   ];
   /* Strafen je Kegelbruder: die ANZAHL, wie in Auswertung › Strafen – ohne
      Beträge, die gehören zum Kassenwart (07.09.2026). */
